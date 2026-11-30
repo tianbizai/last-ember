@@ -1,89 +1,65 @@
-// Keyboard and pointer input. Held keys steer; one-shot presses (interact, attack, panels,
-// quick-use) are queued as action flags and taken once by the loop, so a press between two
-// frames is never lost and never counted twice.
+// Keyboard and mouse input: a held-keys set, edge-triggered presses, and canvas clicks with
+// their world position resolved by the renderer's camera. main.js polls this each frame.
 
-export const ACT_INTERACT = 1;
-export const ACT_ATTACK = 2;
-export const ACT_INVENTORY = 4;
-export const ACT_CRAFT = 8;
-export const ACT_BUILD = 16;
-export const ACT_CODEX = 32;
-export const ACT_ACHIEVE = 64;
-export const ACT_HELP = 128;
-export const ACT_CLOSE = 256;
-
-const HELD = {
-  left: new Set(['ArrowLeft', 'KeyA']),
-  right: new Set(['ArrowRight', 'KeyD']),
-  up: new Set(['ArrowUp', 'KeyW']),
-  down: new Set(['ArrowDown', 'KeyS']),
-  sprint: new Set(['ShiftLeft', 'ShiftRight']),
+export const input = {
+  keys: new Set(),
+  pressed: new Set(), // keys that went down since the last frame
+  mouse: { x: 0, y: 0, down: false, clicked: false, rightClicked: false },
+  anyGesture: false,
 };
-const PRESS = new Map([
-  ['KeyE', ACT_INTERACT], ['KeyF', ACT_ATTACK],
-  ['KeyI', ACT_INVENTORY], ['KeyC', ACT_CRAFT], ['KeyB', ACT_BUILD],
-  ['KeyX', ACT_CODEX], ['KeyT', ACT_ACHIEVE], ['KeyH', ACT_HELP],
-  ['Escape', ACT_CLOSE],
+
+const GAME_KEYS = new Set([
+  'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+  'KeyE', 'KeyF', 'KeyB', 'KeyC', 'KeyI', 'KeyM', 'KeyP', 'Space', 'Tab', 'Escape',
+  'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8',
 ]);
 
-export function createInput() {
-  const held = { left: false, right: false, up: false, down: false, sprint: false };
-  let actions = 0;
-  let quickUse = 0; // 1..6 hotbar slot pressed, 0 = none
-  const mouse = { x: 0, y: 0, clicked: false, tx: 0, ty: 0 };
+export function bindInput(canvas) {
+  window.addEventListener('keydown', (ev) => {
+    if (GAME_KEYS.has(ev.code)) ev.preventDefault();
+    if (!ev.repeat) input.pressed.add(ev.code);
+    input.keys.add(ev.code);
+    input.anyGesture = true;
+  });
+  window.addEventListener('keyup', (ev) => input.keys.delete(ev.code));
+  window.addEventListener('blur', () => input.keys.clear());
+  canvas.addEventListener('mousemove', (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    input.mouse.x = ev.clientX - rect.left;
+    input.mouse.y = ev.clientY - rect.top;
+  });
+  canvas.addEventListener('mousedown', (ev) => {
+    input.anyGesture = true;
+    input.mouse.down = true;
+    if (ev.button === 0) input.mouse.clicked = true;
+    if (ev.button === 2) input.mouse.rightClicked = true;
+  });
+  window.addEventListener('mouseup', () => { input.mouse.down = false; });
+  canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
+}
 
-  window.addEventListener('keydown', (event) => {
-    let used = false;
-    for (const [name, codes] of Object.entries(HELD)) {
-      if (codes.has(event.code)) { held[name] = true; used = true; }
-    }
-    if (PRESS.has(event.code)) {
-      if (!event.repeat) actions |= PRESS.get(event.code);
-      used = true;
-    }
-    if (/^Digit[1-6]$/.test(event.code)) {
-      if (!event.repeat) quickUse = Number(event.code.slice(5));
-      used = true;
-    }
-    if (used && !event.ctrlKey && !event.metaKey) event.preventDefault();
-  });
-  window.addEventListener('keyup', (event) => {
-    for (const [name, codes] of Object.entries(HELD)) {
-      if (codes.has(event.code)) held[name] = false;
-    }
-  });
-  window.addEventListener('blur', () => {
-    for (const name of Object.keys(held)) held[name] = false;
-  });
+/** Call at the end of each frame: clears the edge-triggered sets. */
+export function endFrameInput() {
+  input.pressed.clear();
+  input.mouse.clicked = false;
+  input.mouse.rightClicked = false;
+}
 
-  return {
-    held,
-    mouse,
-    direction() {
-      return {
-        x: (held.right ? 1 : 0) - (held.left ? 1 : 0),
-        y: (held.down ? 1 : 0) - (held.up ? 1 : 0),
-      };
-    },
-    takeActions() { const a = actions; actions = 0; return a; },
-    takeQuickUse() { const q = quickUse; quickUse = 0; return q; },
-    bindCanvas(canvas, toTile) {
-      canvas.addEventListener('pointermove', (event) => {
-        const rect = canvas.getBoundingClientRect();
-        mouse.x = ((event.clientX - rect.left) / rect.width) * canvas.width;
-        mouse.y = ((event.clientY - rect.top) / rect.height) * canvas.height;
-        const t = toTile(mouse.x, mouse.y);
-        mouse.tx = t.x; mouse.ty = t.y;
-      });
-      canvas.addEventListener('pointerdown', (event) => {
-        const rect = canvas.getBoundingClientRect();
-        mouse.x = ((event.clientX - rect.left) / rect.width) * canvas.width;
-        mouse.y = ((event.clientY - rect.top) / rect.height) * canvas.height;
-        const t = toTile(mouse.x, mouse.y);
-        mouse.tx = t.x; mouse.ty = t.y;
-        mouse.clicked = true;
-      });
-    },
-    takeClick() { const c = mouse.clicked; mouse.clicked = false; return c; },
-  };
+export const pressed = (code) => input.pressed.has(code);
+export const held = (code) => input.keys.has(code);
+
+/** The movement vector from WASD/arrows, normalised; {x:0,y:0} when idle. */
+export function moveVector() {
+  let x = 0;
+  let y = 0;
+  if (held('KeyA') || held('ArrowLeft')) x -= 1;
+  if (held('KeyD') || held('ArrowRight')) x += 1;
+  if (held('KeyW') || held('ArrowUp')) y -= 1;
+  if (held('KeyS') || held('ArrowDown')) y += 1;
+  if (x !== 0 && y !== 0) {
+    const inv = 1 / Math.SQRT2;
+    x *= inv;
+    y *= inv;
+  }
+  return { x, y };
 }

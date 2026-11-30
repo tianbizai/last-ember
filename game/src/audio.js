@@ -1,70 +1,103 @@
-// Tiny procedural sound kit: every effect is synthesized with WebAudio oscillators and
-// filtered noise — no audio files. Sounds start on the first user gesture (browser policy).
+// Synthesized sound: every effect is built from oscillators and filtered noise at play time,
+// so the game ships no audio files. The context wakes on the first user gesture; until then
+// (and in staged screenshot scenes) every call is a silent no-op.
 
-export class SoundKit {
-  constructor() {
-    this.ctx = null;
-    this.master = null;
+let ctx = null;
+let master = null;
+let windNode = null;
+
+export function initAudio() {
+  if (ctx) {
+    if (ctx.state === 'suspended') ctx.resume();
+    return;
   }
-  ensure() {
-    if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
-    try {
-      this.ctx = new (window.AudioContext || window.webkitAudioContext)();
-      this.master = this.ctx.createGain();
-      this.master.gain.value = 0.35;
-      this.master.connect(this.ctx.destination);
-    } catch { this.ctx = null; }
+  try {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    master = ctx.createGain();
+    master.gain.value = 0.35;
+    master.connect(ctx.destination);
+  } catch {
+    ctx = null;
   }
-  tone(freq, dur, type = 'sine', vol = 0.5, slide = 0, delay = 0) {
-    if (!this.ctx) return;
-    const t0 = this.ctx.currentTime + delay;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, t0);
-    if (slide) osc.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), t0 + dur);
-    gain.gain.setValueAtTime(vol, t0);
-    gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
-    osc.connect(gain); gain.connect(this.master);
-    osc.start(t0); osc.stop(t0 + dur + 0.02);
-  }
-  noise(dur, vol = 0.4, freq = 800, delay = 0) {
-    if (!this.ctx) return;
-    const t0 = this.ctx.currentTime + delay;
-    const len = Math.max(1, Math.floor(this.ctx.sampleRate * dur));
-    const buffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+}
+
+function tone(freqA, freqB, seconds, type = 'sine', gain = 0.5, delay = 0) {
+  if (!ctx) return;
+  const t0 = ctx.currentTime + delay;
+  const osc = ctx.createOscillator();
+  const amp = ctx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freqA, t0);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqB), t0 + seconds);
+  amp.gain.setValueAtTime(gain, t0);
+  amp.gain.exponentialRampToValueAtTime(0.001, t0 + seconds);
+  osc.connect(amp).connect(master);
+  osc.start(t0);
+  osc.stop(t0 + seconds + 0.02);
+}
+
+function noiseBurst(seconds, filterFreq, gain = 0.5, delay = 0, type = 'lowpass') {
+  if (!ctx) return;
+  const t0 = ctx.currentTime + delay;
+  const len = Math.max(1, Math.floor(ctx.sampleRate * seconds));
+  const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < len; i += 1) data[i] = Math.random() * 2 - 1;
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+  const filter = ctx.createBiquadFilter();
+  filter.type = type;
+  filter.frequency.value = filterFreq;
+  const amp = ctx.createGain();
+  amp.gain.setValueAtTime(gain, t0);
+  amp.gain.exponentialRampToValueAtTime(0.001, t0 + seconds);
+  src.connect(filter).connect(amp).connect(master);
+  src.start(t0);
+}
+
+export const sfx = {
+  chop() { noiseBurst(0.08, 900, 0.5); tone(180, 90, 0.07, 'triangle', 0.25); },
+  mine() { noiseBurst(0.06, 2400, 0.4, 0, 'highpass'); tone(320, 160, 0.05, 'square', 0.12); },
+  gather() { tone(520, 760, 0.09, 'sine', 0.3); tone(760, 980, 0.08, 'sine', 0.2, 0.06); },
+  eat() { noiseBurst(0.12, 500, 0.3); tone(240, 180, 0.1, 'sine', 0.2, 0.05); },
+  drink() { tone(300, 520, 0.16, 'sine', 0.25); },
+  craft() { tone(660, 660, 0.05, 'square', 0.15); tone(660, 660, 0.05, 'square', 0.15, 0.12); noiseBurst(0.05, 1500, 0.2, 0.22); },
+  build() { noiseBurst(0.16, 300, 0.6); tone(120, 70, 0.16, 'triangle', 0.4); },
+  hurt() { tone(220, 110, 0.18, 'sawtooth', 0.3); },
+  swing() { noiseBurst(0.09, 1800, 0.18, 0, 'bandpass'); },
+  kill() { tone(340, 60, 0.3, 'triangle', 0.35); noiseBurst(0.2, 400, 0.3); },
+  discover() { tone(587, 587, 0.1, 'sine', 0.25); tone(880, 880, 0.14, 'sine', 0.25, 0.09); },
+  achieve() { tone(523, 523, 0.09, 'triangle', 0.3); tone(659, 659, 0.09, 'triangle', 0.3, 0.09); tone(784, 1046, 0.16, 'triangle', 0.3, 0.18); },
+  goal() { tone(440, 660, 0.12, 'sine', 0.3); tone(660, 880, 0.14, 'sine', 0.25, 0.1); },
+  thunder() { noiseBurst(1.1, 160, 0.8); noiseBurst(0.5, 90, 0.6, 0.15); },
+  growl() { tone(82, 65, 0.5, 'sawtooth', 0.22); tone(90, 70, 0.4, 'sawtooth', 0.15, 0.1); },
+  sleep() { tone(392, 392, 0.2, 'sine', 0.2); tone(330, 330, 0.2, 'sine', 0.2, 0.2); tone(262, 262, 0.3, 'sine', 0.2, 0.4); },
+  splash() { noiseBurst(0.25, 1200, 0.3); },
+  sting() { tone(1200, 900, 0.08, 'square', 0.15); tone(1200, 900, 0.08, 'square', 0.15, 0.12); },
+};
+
+/** A soft wind bed whose gain follows the weather's wind; started once, on first gesture. */
+export function setWindLevel(level) {
+  if (!ctx) return;
+  if (!windNode) {
+    const len = ctx.sampleRate * 2;
+    const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
     const data = buffer.getChannelData(0);
-    for (let i = 0; i < len; i += 1) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
-    const src = this.ctx.createBufferSource();
-    src.buffer = buffer;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'lowpass'; filter.frequency.value = freq;
-    const gain = this.ctx.createGain();
-    gain.gain.value = vol;
-    src.connect(filter); filter.connect(gain); gain.connect(this.master);
-    src.start(t0);
-  }
-  play(name) {
-    if (!this.ctx) return;
-    switch (name) {
-      case 'chop': this.noise(0.09, 0.5, 500); this.tone(140, 0.07, 'triangle', 0.3, -60); break;
-      case 'mine': this.tone(2100, 0.05, 'square', 0.12); this.noise(0.05, 0.25, 2400); break;
-      case 'gather': this.tone(520, 0.08, 'sine', 0.25, 160); break;
-      case 'pickup': this.tone(660, 0.07, 'sine', 0.3); this.tone(880, 0.09, 'sine', 0.3, 0, 0.06); break;
-      case 'hit': this.noise(0.08, 0.5, 700); this.tone(180, 0.08, 'sawtooth', 0.2, -80); break;
-      case 'hurt': this.tone(220, 0.18, 'sawtooth', 0.3, -120); break;
-      case 'kill': this.tone(320, 0.12, 'triangle', 0.3, -140); this.tone(160, 0.2, 'triangle', 0.3, -60, 0.08); break;
-      case 'craft': this.tone(1200, 0.04, 'square', 0.14); this.tone(1200, 0.04, 'square', 0.14, 0, 0.09); this.tone(1500, 0.06, 'square', 0.16, 0, 0.18); break;
-      case 'build': this.noise(0.12, 0.4, 600); this.tone(240, 0.1, 'triangle', 0.3, -40, 0.05); break;
-      case 'eat': this.noise(0.07, 0.3, 900); this.noise(0.07, 0.25, 700, 0.12); break;
-      case 'drink': this.tone(400, 0.12, 'sine', 0.2, 220); break;
-      case 'equip': this.tone(500, 0.06, 'triangle', 0.25, 120); break;
-      case 'feat': [523, 659, 784, 1046].forEach((f, i) => this.tone(f, 0.14, 'triangle', 0.3, 0, i * 0.09)); break;
-      case 'day': [880, 990, 1174].forEach((f, i) => this.tone(f, 0.09, 'sine', 0.16, 60, i * 0.13)); break;
-      case 'sleep': [392, 330, 262].forEach((f, i) => this.tone(f, 0.22, 'sine', 0.2, 0, i * 0.16)); break;
-      case 'cast': this.noise(0.16, 0.16, 3000); break;
-      case 'error': this.tone(160, 0.12, 'square', 0.16); break;
-      default: break;
+    let v = 0;
+    for (let i = 0; i < len; i += 1) {
+      v = v * 0.98 + (Math.random() * 2 - 1) * 0.02; // brownish, gusty
+      data[i] = v * 8;
     }
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 420;
+    windNode = ctx.createGain();
+    windNode.gain.value = 0;
+    src.connect(filter).connect(windNode).connect(master);
+    src.start();
   }
+  windNode.gain.setTargetAtTime(level * 0.14, ctx.currentTime, 0.8);
 }
